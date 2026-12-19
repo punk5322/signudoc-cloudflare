@@ -8,6 +8,15 @@ release says when it does.
 
 ## [Unreleased]
 
+### Private API
+
+- A firm's own system can make, send and follow envelopes with a key, and
+  fetch the sealed PDF and audit certificate once every signer signed,
+  each checked against the fingerprint recorded when it was sealed. Keys
+  belong to one firm, which sees only its own envelopes, and a repeated
+  request makes no second envelope. See docs/private-api.md. This release
+  changes the database: run the migrations.
+
 ## [0.4.0] - 2026-11-17
 
 A name field, and fixes for nine reported bugs. This release changes the

@@ -139,6 +139,12 @@ type CreateDraftEnvelopeInput = {
     filename: string;
   };
   title: string;
+  /**
+   * Set when a firm makes the draft through the private API: the firm, its
+   * own reference, kept on the row so a repeat of the request finds it, and
+   * the lease the making request holds while it sets the draft up.
+   */
+  apiOrigin?: { clientId: string; externalRef: string; leaseUntil: number };
 };
 
 type SendDraftEnvelopeInput = {
@@ -643,9 +649,12 @@ export async function createDraftEnvelope(
             declined_at,
             voided_at,
             created_at,
-            updated_at
+            updated_at,
+            api_client_id,
+            external_ref,
+            api_lease_until
           ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
           )
         `,
         [
@@ -666,6 +675,9 @@ export async function createDraftEnvelope(
           envelope.voidedAt,
           envelope.createdAt,
           envelope.updatedAt,
+          input.apiOrigin?.clientId ?? null,
+          input.apiOrigin?.externalRef ?? null,
+          input.apiOrigin?.leaseUntil ?? null,
         ],
       );
 
