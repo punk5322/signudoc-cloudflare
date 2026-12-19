@@ -53,7 +53,7 @@ Every variable and secret on the Worker reaches the app as an environment variab
 | `RETENTION_JOB_SECRET` | Closes the daily cleanup route to everyone but the Worker.                                                                                                                    |
 | `GOOGLE_CLIENT_ID`     | The OAuth client for filing finished envelopes in Google Drive (Settings, Integrations). Unset, that section is off. See [webhooks and Drive](../docs/webhooks-and-drive.md). |
 | `GOOGLE_CLIENT_SECRET` | That OAuth client's secret. Set it with `npx wrangler secret put`.                                                                                                            |
-| `ANTHROPIC_API_KEY`    | Turns on "Place fields with AI" when preparing an envelope. The draft's PDF is sent to Anthropic's API. Unset, the button is disabled.   |
+| `ANTHROPIC_API_KEY`    | Turns on "Place fields with AI" when preparing an envelope. The draft's PDF is sent to Anthropic's API. Unset, the button is disabled.                                        |
 
 ### A domain of your own
 
@@ -89,5 +89,7 @@ Both drivers also work away from Cloudflare. `STORAGE_DRIVER=s3` takes any S3-co
 ## Updates
 
 SignuDoc's own update workflow, `.github/workflows/update-signudoc.yml`, works here as it does on any copy: every Monday it merges the latest release into a branch and opens a pull request. Merging it runs CI, and a pass deploys it. Where the pull request says "Vercel builds a preview", there is no preview here: CI is the check.
+
+The firm's install at `sign.calilawyer.com` (see [its guide](../docs/calilawyer.md)) is not deployed by that workflow: redeploy it with `npx wrangler deploy --env calilawyer` after each update.
 
 An update stops and asks for help only when a release changes the same lines this copy changed, which are the few in the eight files above.
