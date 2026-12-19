@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   AiFieldsError,
   parseFieldSuggestions,
+  parsePresetRequestBody,
   percentRectToNormalized,
   requestFieldSuggestions,
 } from "./ai-fields.ts";
@@ -238,4 +239,62 @@ test("API failures, refusals and bad JSON become fixed messages", async () => {
     }),
     (error: Error) => !error.message.includes("secret"),
   );
+});
+
+async function promptSentFor(preset?: "general" | "legal" | "medical") {
+  let prompt = "";
+  const fetchImpl = (async (_url: string, init: { body: string }) => {
+    const body = JSON.parse(init.body) as {
+      messages: Array<{ content: Array<{ text?: string; type: string }> }>;
+      model: string;
+    };
+    assert.equal(body.model, "claude-sonnet-5-5");
+    prompt =
+      body.messages[0]?.content.find((c) => c.type === "text")?.text ?? "";
+
+    return new Response(
+      JSON.stringify({
+        content: [{ text: '{"fields":[]}', type: "text" }],
+        stop_reason: "end_turn",
+      }),
+      { status: 200 },
+    );
+  }) as unknown as typeof fetch;
+
+  await requestFieldSuggestions({
+    apiKey: "test-key",
+    fetchImpl,
+    pageCount: 2,
+    pdf: new Uint8Array([1]),
+    preset,
+    signers,
+  });
+
+  return prompt;
+}
+
+test("the medical preset asks for patient, date of birth and claim blanks", async () => {
+  const prompt = await promptSentFor("medical");
+
+  assert.match(prompt, /HIPAA authorization/);
+  assert.match(prompt, /date of birth, claim or case number/);
+});
+
+test("the legal preset asks for client and attorney signatures", async () => {
+  assert.match(await promptSentFor("legal"), /client and attorney signature/);
+});
+
+test("the general preset and no preset send the same unchanged prompt", async () => {
+  const general = await promptSentFor("general");
+
+  assert.equal(await promptSentFor(), general);
+  assert.doesNotMatch(general, /HIPAA|attorney/);
+});
+
+test("a request body names a known preset, empty means general", () => {
+  assert.equal(parsePresetRequestBody(""), "general");
+  assert.equal(parsePresetRequestBody("{}"), "general");
+  assert.equal(parsePresetRequestBody('{"preset":"medical"}'), "medical");
+  assert.equal(parsePresetRequestBody('{"preset":"tax"}'), null);
+  assert.equal(parsePresetRequestBody("not json"), null);
 });

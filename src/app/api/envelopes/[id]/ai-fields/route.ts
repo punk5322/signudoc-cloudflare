@@ -4,6 +4,7 @@ import {
   AiFieldsError,
   MAX_AI_FIELDS_PAGES,
   parseFieldSuggestions,
+  parsePresetRequestBody,
   requestFieldSuggestions,
 } from "@/lib/ai-fields";
 import { requireVerifiedSenderSession } from "@/lib/auth/route-session";
@@ -37,6 +38,12 @@ export async function POST(
 
   const session = sessionResult;
   const { id } = await context.params;
+  const preset = parsePresetRequestBody(await request.text());
+
+  if (!preset) {
+    return NextResponse.json({ error: "Unknown preset." }, { status: 400 });
+  }
+
   const apiKey = getEnv().ai.anthropicApiKey;
 
   if (!apiKey) {
@@ -101,6 +108,7 @@ export async function POST(
       apiKey,
       pageCount,
       pdf: document.body,
+      preset: preset,
       signers: record.signers,
     });
 

@@ -277,9 +277,7 @@ test("a new install is set up, a sender sends a PDF and a recipient signs it", a
     });
 
     // Emails carry the organization's name, not the product's.
-    expect(verificationEmail.text).toContain(
-      `Sent by ${ORGANIZATION_NAME}.`,
-    );
+    expect(verificationEmail.text).toContain(`Sent by ${ORGANIZATION_NAME}.`);
 
     await page.goto(
       extractLink(verificationEmail.text, "/api/auth/verify-email"),
@@ -1337,6 +1335,137 @@ test("a signer who declines is told the decline was recorded, not that the link 
       ),
     ).toBeVisible();
   });
+});
+
+// Before the two-step journey, which leaves the administrator needing a code.
+test("a sender picks the medical preset for AI placement and types a label with suggestions", async ({
+  page,
+}, testInfo) => {
+  const runId = String(Date.now());
+  const pdfPath = await writeSamplePdf(testInfo.outputPath("release.pdf"));
+  const requests: unknown[] = [];
+
+  // The install was set up by the first journey; sign in as its administrator.
+  const adminLookup = new pg.Client({ connectionString: e2eDatabaseUrl });
+
+  await adminLookup.connect();
+
+  const adminEmail =
+    (
+      await adminLookup.query<{ email: string }>(
+        `select email from public."user" where role = 'admin' order by "createdAt" limit 1`,
+      )
+    ).rows[0]?.email ?? "";
+
+  await adminLookup.end();
+  expect(adminEmail).not.toBe("");
+
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(adminEmail);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page).toHaveURL(/\/dashboard$/);
+
+  await page.goto("/envelopes/new");
+  await page.getByLabel("Envelope title").fill("Records release");
+  await page.getByLabel("Upload PDF").setInputFiles(pdfPath);
+  await page.getByRole("button", { name: "Next ->" }).click();
+  await page.getByLabel("Signer 1 name").fill("Pat Patient");
+  await page.getByLabel("Signer 1 email").fill(`pat+${runId}@example.com`);
+  await page.getByRole("button", { name: "Next →" }).click();
+  await expect(page).toHaveURL(/\/prepare$/);
+
+  const database = new pg.Client({ connectionString: e2eDatabaseUrl });
+
+  await database.connect();
+
+  const signerId = (
+    await database.query<{ id: string }>(
+      "select id from public.signers where email = $1",
+      [`pat+${runId}@example.com`],
+    )
+  ).rows[0]?.id;
+
+  await database.end();
+  expect(signerId).toBeTruthy();
+
+  // The route is answered here: the preset the editor sends is what is
+  // checked, and no model is called.
+  await page.route("**/api/envelopes/*/ai-fields", async (route) => {
+    requests.push(route.request().postDataJSON());
+    await route.fulfill({
+      body: JSON.stringify({
+        fields: [
+          {
+            height: 0.04,
+            label: "Date of birth",
+            page: 1,
+            required: false,
+            signerId,
+            type: "text",
+            width: 0.25,
+            x: 0.1,
+            y: 0.3,
+          },
+        ],
+      }),
+      contentType: "application/json",
+      status: 200,
+    });
+  });
+
+  // A pick made before the page has hydrated is lost to React's own state.
+  await page.waitForLoadState("networkidle");
+  await page
+    .getByLabel("Kind of document")
+    .first()
+    .selectOption({ label: "Medical form" });
+  await page.screenshot({ path: testInfo.outputPath("menu.png") });
+  await page
+    .getByRole("button", { name: "Place fields with AI" })
+    .first()
+    .click();
+  await expect(page.getByText(/Added 1 suggested field/).first()).toBeVisible();
+  expect(requests).toEqual([{ preset: "medical" }]);
+
+  // A text field placed by hand gets a label box with type-ahead.
+  await page.getByRole("button", { exact: true, name: "Text" }).click();
+  const target = page.getByLabel("Place Text on page 1");
+  const box = await target.boundingBox();
+
+  await target.click({
+    position: { x: box!.width * 0.5, y: box!.height * 0.7 },
+  });
+
+  const label = page
+    .getByLabel("What the signer enters")
+    .locator("visible=true");
+
+  const listId = (await label.getAttribute("list")) ?? "";
+
+  await label.fill("Pat");
+  await expect(page.locator(`[id="${listId}"] option`).first()).toHaveAttribute(
+    "value",
+    "Patient name",
+  );
+  await page.screenshot({ path: testInfo.outputPath("label.png") });
+  await label.fill("Referring chiropractor");
+  await expect(page.getByRole("status")).toHaveText("Saved");
+
+  // The typed label, not a suggestion, is what was saved.
+  const check = new pg.Client({ connectionString: e2eDatabaseUrl });
+
+  await check.connect();
+
+  const labels = (
+    await check.query<{ label: string | null }>(
+      "select label from public.fields where signer_id = $1 order by label",
+      [signerId],
+    )
+  ).rows.map((row) => row.label);
+
+  await check.end();
+  expect(labels).toEqual(["Date of birth", "Referring chiropractor"]);
 });
 
 test("two-step sign-in: an administrator sets it up and requires it of everyone", async ({

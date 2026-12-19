@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { aiFieldPresets, type AiFieldPreset } from "./ai-field-presets.ts";
 import type { FieldPlacement } from "./schemas/field.ts";
 import { clampNormalizedFieldRect } from "./utils/pdf-coords.ts";
 
@@ -26,6 +27,41 @@ export const aiFieldTypes = [
 ] as const;
 
 type AiFieldType = (typeof aiFieldTypes)[number];
+
+const presetBodySchema = z.object({
+  preset: z.enum(aiFieldPresets).default("general"),
+});
+
+/**
+ * Reads the preset from a request body. An empty body means the general
+ * preset, which is what the editor sent before presets existed. Returns
+ * null for anything else that is not a known preset.
+ */
+export function parsePresetRequestBody(text: string): AiFieldPreset | null {
+  if (!text.trim()) {
+    return "general";
+  }
+
+  try {
+    const parsed = presetBodySchema.safeParse(JSON.parse(text));
+
+    return parsed.success ? parsed.data.preset : null;
+  } catch {
+    return null;
+  }
+}
+
+// Presets tune where the model looks for entries in the kinds of forms a
+// law firm sends. "general" keeps the original prompt unchanged.
+const presetGuidance: Record<AiFieldPreset, string> = {
+  general: "",
+  legal: `
+
+This is a legal document such as a retainer, fee agreement, substitution of attorney or settlement release. Include every client and attorney signature line, each dated line beside a signature, printed-name lines under signatures, and initial boxes at the foot of pages or beside key clauses. Tick boxes for acknowledgements and elections are "checkbox" fields. Notary blocks are not signer fields.`,
+  medical: `
+
+This is a medical form such as a HIPAA authorization, records request or treatment consent. Include the patient or authorized representative's signature and its date, a printed-name line, the representative's relationship to the patient when asked, and the blanks for date of birth, claim or case number and the provider or facility name as "text" fields labeled with that wording. Tick boxes for the kinds of records released, and the expiration date or event, are fields too. Provider and staff sections meant for the clinic to complete are not signer fields unless a listed signer is that provider.`,
+};
 
 export type AiFieldSigner = { id: string; name: string; order: number };
 
@@ -78,7 +114,11 @@ const outputSchema = {
   },
 } as const;
 
-function buildPrompt(signers: readonly AiFieldSigner[], pageCount: number) {
+function buildPrompt(
+  signers: readonly AiFieldSigner[],
+  pageCount: number,
+  preset: AiFieldPreset,
+) {
   const signerLines = signers
     .map((signer, index) => `${String(index + 1)}. ${signer.name}`)
     .join("\n");
@@ -90,7 +130,7 @@ ${signerLines}
 
 Field types: "signature" for signature lines, "initials" for initial boxes, "date" for the date signed, "name" for a printed full name, "text" for other blanks to fill in, "checkbox" for boxes to tick.
 
-For each field give the page, the signer's number from the list (match the role or name printed near the line, such as Tenant, Buyer or Client; use 1 when unclear), and a box in percent of the page measured from the top-left corner that sits on the line or blank where the entry goes. Only include places meant for these signers to fill in, not text already filled in. Return an empty list if there are none.`;
+For each field give the page, the signer's number from the list (match the role or name printed near the line, such as Tenant, Buyer or Client; use 1 when unclear), and a box in percent of the page measured from the top-left corner that sits on the line or blank where the entry goes. Only include places meant for these signers to fill in, not text already filled in. Return an empty list if there are none.${presetGuidance[preset]}`;
 }
 
 /** Calls Claude with the PDF and returns its JSON answer, unvalidated. */
@@ -99,9 +139,17 @@ export async function requestFieldSuggestions(input: {
   fetchImpl?: typeof fetch;
   pageCount: number;
   pdf: Uint8Array;
+  preset?: AiFieldPreset;
   signers: readonly AiFieldSigner[];
 }): Promise<unknown> {
-  const { apiKey, fetchImpl = fetch, pageCount, pdf, signers } = input;
+  const {
+    apiKey,
+    fetchImpl = fetch,
+    pageCount,
+    pdf,
+    preset = "general",
+    signers,
+  } = input;
   let response: Response;
 
   try {
@@ -127,7 +175,7 @@ export async function requestFieldSuggestions(input: {
                   data: Buffer.from(pdf).toString("base64"),
                 },
               },
-              { type: "text", text: buildPrompt(signers, pageCount) },
+              { type: "text", text: buildPrompt(signers, pageCount, preset) },
             ],
           },
         ],
