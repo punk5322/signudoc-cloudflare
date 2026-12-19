@@ -158,10 +158,10 @@ Errors are `{ "error": "..." }` with: `400` for a request that cannot be used, `
 A firm's own system can hear about its envelopes instead of asking for the status. Whoever runs the install adds the firm's webhook:
 
 ```bash
-DATABASE_URL=postgres://... npm run api-clients -- --add-webhook --client <firm id> --url https://cms.firm.example/api/webhooks/signudoc --events sent,completed
+DATABASE_URL=postgres://... BETTER_AUTH_SECRET=... npm run api-clients -- --add-webhook --client <firm id> --url https://cms.firm.example/api/webhooks/signudoc --events sent,completed
 ```
 
-It prints the webhook's id and its signing secret, `whsec_...`, shown once: store the secret in the firm's system now. `--events` takes any of `sent`, `viewed`, `signed`, `completed`, `declined`, `voided` and `expired`, every one when left out. `--remove-webhook --webhook <id>` removes it, `--list` shows each firm's webhooks by host, and a firm may have up to 10.
+It needs the install's own `BETTER_AUTH_SECRET`, since the signing secret is stored encrypted with a key made from it; with another value the install cannot read the secret back and each delivery fails saying so. It prints the webhook's id and its signing secret, `whsec_...`, shown once: store the secret in the firm's system now. `--events` takes any of `sent`, `viewed`, `signed`, `completed`, `declined`, `voided` and `expired`, every one when left out. `--remove-webhook --webhook <id>` removes it, `--list` shows each firm's webhooks by host, and a firm may have up to 10.
 
 A firm's webhook works as the install's own webhooks do ([Webhooks and Google Drive](webhooks-and-drive.md)): the same URL checks, `X-Signature` header, retries and stable `id`. It differs in two ways:
 
