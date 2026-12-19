@@ -28,9 +28,6 @@ export const aiFieldTypes = [
 
 type AiFieldType = (typeof aiFieldTypes)[number];
 
-// Presets tune where the model looks for entries in the kinds of forms a
-// law firm sends. "general" keeps the original prompt unchanged.
-
 const presetBodySchema = z.object({
   preset: z.enum(aiFieldPresets).default("general"),
 });
@@ -54,6 +51,8 @@ export function parsePresetRequestBody(text: string): AiFieldPreset | null {
   }
 }
 
+// Presets tune where the model looks for entries in the kinds of forms a
+// law firm sends. "general" keeps the original prompt unchanged.
 const presetGuidance: Record<AiFieldPreset, string> = {
   general: "",
   legal: `
