@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import {
   createDraftEnvelope,
+  deleteDraftEnvelope,
   EnvelopeMutationError,
   replaceDraftEnvelopeFields,
   replaceDraftEnvelopeSigners,
@@ -612,6 +613,20 @@ export async function createApiEnvelope(
     );
   }
 
+  const signerOrders = new Set(
+    request.signers.map((signer, index) => signer.order ?? index + 1),
+  );
+  const strayField = request.fields?.find(
+    (field) => !signerOrders.has(field.signer),
+  );
+
+  if (strayField) {
+    throw new PrivateApiError(
+      `A field names signer ${String(strayField.signer)}, who is not on this envelope.`,
+      400,
+    );
+  }
+
   const sendOptions = request.send ? parseSendOptions(request) : null;
   const pdf = decodePdf(request.pdfBase64);
   const pdfHash = createHash("sha256").update(pdf).digest("hex");
@@ -679,7 +694,21 @@ export async function createApiEnvelope(
   }
 
   try {
-    await setParties(client, envelope.id, request, database);
+    try {
+      await setParties(client, envelope.id, request, database);
+    } catch (error) {
+      // A draft this call just made with signers or fields it could not
+      // save would hold the reference empty, and a corrected repeat with
+      // send set to false would then answer it as done. It goes instead.
+      if (created) {
+        await deleteDraftEnvelope(client.userId, envelope.id, {
+          database,
+          storageService: storageService ?? createStorageService(),
+        });
+      }
+
+      throw error;
+    }
 
     if (sendOptions) {
       await sendAsClient(client, envelope.id, sendOptions, database);

@@ -25,6 +25,7 @@ import {
   PrivateApiError,
   revokeApiKey,
   sendApiEnvelope,
+  toPrivateApiError,
   voidApiEnvelope,
   type ApiClient,
 } from "./private-api.ts";
@@ -201,10 +202,13 @@ async function signFromInvitation(email: string) {
   );
 }
 
+/** The call fails with the status the API would answer for its error. */
 async function rejectsWith(promise: Promise<unknown>, statusCode: number) {
   await assert.rejects(promise, (error: unknown) => {
-    assert.ok(error instanceof PrivateApiError, String(error));
-    assert.equal(error.statusCode, statusCode, error.message);
+    const answered = toPrivateApiError(error);
+
+    assert.ok(answered, String(error));
+    assert.equal(answered.statusCode, statusCode, answered.message);
     return true;
   });
 }
@@ -255,6 +259,49 @@ test("a create that asks to send without fields, or with a bad body, makes nothi
     400,
   );
   assert.equal(await envelopeRows(firmA.client.id, `matter-${t}`), 0);
+});
+
+test("a create whose signers or fields cannot be saved leaves no draft holding its reference", async () => {
+  const t = tag();
+
+  await rejectsWith(
+    createApiEnvelope(
+      firmA.client,
+      await createRequest(t, {
+        send: false,
+        signers: [
+          { email: "not an address", name: "Riley Example" },
+          signers(t)[1],
+        ],
+      }),
+      { database },
+    ),
+    400,
+  );
+  await rejectsWith(
+    createApiEnvelope(
+      firmA.client,
+      await createRequest(t, {
+        fields: [{ ...twoSignatureFields[0]!, signer: 3 }],
+        send: false,
+      }),
+      { database },
+    ),
+    400,
+  );
+  assert.equal(await envelopeRows(firmA.client.id, `matter-${t}`), 0);
+
+  const corrected = await createApiEnvelope(
+    firmA.client,
+    await createRequest(t, { send: false }),
+    { database },
+  );
+
+  assert.equal(corrected.created, true);
+  assert.deepEqual(
+    corrected.envelope.signers.map((signer) => signer.email),
+    signers(t).map((signer) => signer.email),
+  );
 });
 
 test("a draft is made without email and sent once by the send call", async () => {
@@ -422,9 +469,15 @@ test("a revoked or unknown key is refused", async () => {
   );
   assert.equal(await authenticateApiKey(null, database), null);
 
+  const t = tag();
   const answer = await handleApiRequest(
     new Request("https://sign.example.test/api/v1/envelopes/x", {
-      headers: { authorization: `Bearer ${extra.key}` },
+      headers: {
+        authorization: `Bearer ${extra.key}`,
+        // Bad-key attempts are counted per address in the database for ten
+        // minutes, so each run calls from an address of its own.
+        "x-forwarded-for": `2001:db8::${t.slice(0, 4)}:${t.slice(4)}`,
+      },
     }),
     "test",
     () => Promise.reject(new Error("must not run")),
