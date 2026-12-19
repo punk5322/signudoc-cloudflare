@@ -30,7 +30,7 @@ All bodies and answers are JSON unless said otherwise. Answers are never cached.
 | `POST /api/v1/envelopes`                 | Makes an envelope and, unless `send` is `false`, sends it.   |
 | `GET /api/v1/envelopes?externalRef=...`  | Finds the firm's envelope by its own reference.              |
 | `GET /api/v1/envelopes/{id}`             | The envelope's status and each signer's.                     |
-| `POST /api/v1/envelopes/{id}/send`       | Sends a draft made with `send: false`.                       |
+| `POST /api/v1/envelopes/{id}/send`       | Sends a draft made with `send: false`. Body below.           |
 | `POST /api/v1/envelopes/{id}/nudge`      | Emails a reminder to the signer whose turn it is.            |
 | `POST /api/v1/envelopes/{id}/void`       | Voids a sent envelope. Body `{ "reason": "..." }`, optional. |
 | `GET /api/v1/envelopes/{id}/signed-pdf`  | The sealed PDF, once finished.                               |
@@ -83,6 +83,10 @@ All bodies and answers are JSON unless said otherwise. Answers are never cached.
 - `aiFields` is refused: AI field placement sends the PDF to an outside model and is offered in the editor only. `webhookUrl` and other unknown keys are ignored; see [Events](#events).
 
 The answer is the envelope's status (below) and `duplicate`: `201` with `duplicate: false` when this call made it, `200` with `duplicate: true` when it was already there.
+
+### Sending a draft
+
+The send call takes `{ "permittedUseConfirmed": true }`, with `expiresInDays` and `reminderIntervalDays` as in the making call. Without `permittedUseConfirmed: true` it is refused with `400`. The answer is the envelope's status. A draft without a `signature` field for every signer is refused with `400`, and an envelope already sent with `409`.
 
 ### Repeating a call is safe
 
