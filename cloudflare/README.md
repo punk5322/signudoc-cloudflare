@@ -66,7 +66,7 @@ The app restarts by itself to take the new address, within about a minute of the
 
 ## What is different from SignuDoc itself
 
-Nearly everything for Cloudflare is in new files: this folder, `wrangler.jsonc` and `.dev.vars.example` at the top of the repository, `.dockerignore`, `.github/workflows/deploy-cloudflare.yml`, the storage driver in `src/lib/services/storage/s3.ts` and the email driver in `src/lib/services/email-cloudflare.ts`, each with its test.
+Nearly everything for Cloudflare is in new files: this folder, `wrangler.jsonc`, `wrangler.calilawyer.jsonc` (a copy for the law firm's install, see `docs/calilawyer.md`) and `.dev.vars.example` at the top of the repository, `.dockerignore`, `.github/workflows/deploy-cloudflare.yml`, the storage driver in `src/lib/services/storage/s3.ts` and the email driver in `src/lib/services/email-cloudflare.ts`, each with its test.
 
 Eight of SignuDoc's own files have a few added lines. `README.md` has the Cloudflare button, `SECURITY.md` says where to report a problem in the Cloudflare parts, and `.gitignore` has two entries for Wrangler. The other five have theirs so that the two drivers can be chosen and Settings can describe Cloudflare email:
 

@@ -20,6 +20,7 @@ type Config = {
   durable_objects: { bindings: { name: string; class_name: string }[] };
   exports: Record<string, unknown>;
   env?: unknown;
+  workers_dev?: boolean;
 };
 
 function readConfig(file: string): Config {
@@ -62,4 +63,30 @@ test("the firm's install names the container class and its Durable Object", () =
 
 test("wrangler.jsonc defines no environments", () => {
   assert.equal(main().env, undefined);
+});
+
+test("the firm's install differs from wrangler.jsonc only in its name, address, container and bucket", () => {
+  // The firm's file repeats every setting of wrangler.jsonc, and the firm's
+  // install is redeployed by hand, so a setting changed in one file only
+  // would skip the firm without any other sign.
+  const normalize = (config: Config): unknown => {
+    const copy = structuredClone(config) as Partial<Config>;
+
+    delete copy.name;
+    delete copy.routes;
+    delete copy.vars;
+    delete copy.workers_dev;
+    copy.containers = copy.containers?.map((container) => ({
+      ...container,
+      name: "",
+    }));
+    copy.r2_buckets = copy.r2_buckets?.map((bucket) => ({
+      ...bucket,
+      bucket_name: "",
+    }));
+
+    return copy;
+  };
+
+  assert.deepEqual(normalize(firm()), normalize(main()));
 });
