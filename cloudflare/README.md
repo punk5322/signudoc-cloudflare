@@ -66,7 +66,7 @@ The app restarts by itself to take the new address, within about a minute of the
 
 ## What is different from SignuDoc itself
 
-Nearly everything for Cloudflare is in new files: this folder, `wrangler.jsonc` and `.dev.vars.example` at the top of the repository, `.dockerignore`, `.github/workflows/deploy-cloudflare.yml`, the storage driver in `src/lib/services/storage/s3.ts` and the email driver in `src/lib/services/email-cloudflare.ts`, each with its test.
+Nearly everything for Cloudflare is in new files: this folder, `wrangler.jsonc`, `wrangler.calilawyer.jsonc` (a copy for the law firm's install, see `docs/calilawyer.md`) and `.dev.vars.example` at the top of the repository, `.dockerignore`, `.github/workflows/deploy-cloudflare.yml`, the storage driver in `src/lib/services/storage/s3.ts` and the email driver in `src/lib/services/email-cloudflare.ts`, each with its test.
 
 Eight of SignuDoc's own files have a few added lines. `README.md` has the Cloudflare button, `SECURITY.md` says where to report a problem in the Cloudflare parts, and `.gitignore` has two entries for Wrangler. The other five have theirs so that the two drivers can be chosen and Settings can describe Cloudflare email:
 
@@ -89,5 +89,7 @@ Both drivers also work away from Cloudflare. `STORAGE_DRIVER=s3` takes any S3-co
 ## Updates
 
 SignuDoc's own update workflow, `.github/workflows/update-signudoc.yml`, works here as it does on any copy: every Monday it merges the latest release into a branch and opens a pull request. Merging it runs CI, and a pass deploys it. Where the pull request says "Vercel builds a preview", there is no preview here: CI is the check.
+
+The firm's install at `sign.calilawyer.com` (see [its guide](../docs/calilawyer.md)) is not deployed by that workflow: redeploy it with `npx wrangler deploy -c wrangler.calilawyer.jsonc` after each update.
 
 An update stops and asks for help only when a release changes the same lines this copy changed, which are the few in the eight files above.
