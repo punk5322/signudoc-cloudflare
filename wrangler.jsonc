@@ -49,6 +49,15 @@
   // The daily cleanup, at the hour vercel.json uses (09:00 UTC).
   "triggers": { "crons": ["0 9 * * *"] },
 
+  // Settings for Worker Previews, which Cloudflare's builds make for every
+  // branch but main with `npx wrangler preview`. That command stops when this
+  // block is missing. A Preview takes none of the settings above, so this
+  // empty block gives it no container, no bucket and no email: it checks that
+  // the Worker builds and uploads, and runs no copy of the site. A running
+  // copy would need its own database, bucket and container, at a cost per
+  // branch, and like a new install it would belong to whoever opened it first.
+  "previews": {},
+
   // The one thing an install has to bring is a Postgres database, as the
   // DATABASE_URL secret. Every other variable or secret set on this Worker
   // also reaches the app as an environment variable.
