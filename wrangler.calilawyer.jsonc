@@ -42,4 +42,10 @@
   ],
   "send_email": [{ "name": "EMAIL" }],
   "triggers": { "crons": ["0 9 * * *"] },
+
+  // Same as wrangler.jsonc: a Worker Preview takes none of the bindings,
+  // routes, container or cron above, so a preview build of this file never
+  // reaches sign.calilawyer.com or the firm's bucket. A test keeps the two
+  // files in step.
+  "previews": {},
 }
