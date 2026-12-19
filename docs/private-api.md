@@ -26,16 +26,16 @@ A firm's own system, such as a case management system, can make, send and follow
 
 All bodies and answers are JSON unless said otherwise. Answers are never cached.
 
-| Call                                     | What it does                                                 |
-| ---------------------------------------- | ------------------------------------------------------------ |
-| `POST /api/v1/envelopes`                 | Makes an envelope and, unless `send` is `false`, sends it.   |
-| `GET /api/v1/envelopes?externalRef=...`  | Finds the firm's envelope by its own reference.              |
-| `GET /api/v1/envelopes/{id}`             | The envelope's status and each signer's.                     |
-| `POST /api/v1/envelopes/{id}/send`       | Sends a draft made with `send: false`. Body below.           |
-| `POST /api/v1/envelopes/{id}/nudge`      | Emails a reminder to the signer whose turn it is.            |
-| `POST /api/v1/envelopes/{id}/void`       | Voids a sent envelope. Body `{ "reason": "..." }`, optional. |
-| `GET /api/v1/envelopes/{id}/signed-pdf`  | The sealed PDF, once finished.                               |
-| `GET /api/v1/envelopes/{id}/certificate` | The audit certificate, once finished.                        |
+| Call                                     | What it does                                                                   |
+| ---------------------------------------- | ------------------------------------------------------------------------------ |
+| `POST /api/v1/envelopes`                 | Makes an envelope and, unless `send` is `false`, sends it.                     |
+| `GET /api/v1/envelopes?externalRef=...`  | Finds the firm's envelope by its own reference.                                |
+| `GET /api/v1/envelopes/{id}`             | The envelope's status and each signer's.                                       |
+| `POST /api/v1/envelopes/{id}/send`       | Sends a draft made with `send: false`. Body below.                             |
+| `POST /api/v1/envelopes/{id}/nudge`      | Emails a reminder to the signer whose turn it is.                              |
+| `POST /api/v1/envelopes/{id}/void`       | Voids a sent envelope or closes a draft. Body `{ "reason": "..." }`, optional. |
+| `GET /api/v1/envelopes/{id}/signed-pdf`  | The sealed PDF, once finished.                                                 |
+| `GET /api/v1/envelopes/{id}/certificate` | The audit certificate, once finished.                                          |
 
 ### Making an envelope
 
@@ -88,6 +88,10 @@ The answer is the envelope's status (below) and `duplicate`: `201` with `duplica
 ### Sending a draft
 
 The send call takes `{ "permittedUseConfirmed": true }`, with `expiresInDays` and `reminderIntervalDays` as in the making call. Without `permittedUseConfirmed: true` it is refused with `400`. The answer is the envelope's status. A draft without a `signature` field for every signer is refused with `400`, and an envelope already sent with `409`.
+
+### Closing a draft
+
+A draft that will not be sent is closed with the void call, as a sent envelope is voided. It becomes `voided`, nobody is emailed (nobody was invited), and the firm's webhook hears `envelope.voided`. It cannot be sent afterwards, and a repeated make call for its `externalRef` answers it with `duplicate: true`. While another call is still setting the draft up, the void answers `409` with `inProgress`. Deleting a draft in SignuDoc's own pages sends no event, so a firm's system should close its drafts with this call.
 
 ### Repeating a call is safe
 

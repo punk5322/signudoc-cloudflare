@@ -889,17 +889,35 @@ export async function voidApiEnvelope(
   database: DbPool = getDb(),
 ) {
   const envelope = await findClientEnvelope(client, envelopeId, database);
+  const voidIt = () =>
+    voidSentEnvelope(
+      client.userId,
+      envelope.id,
+      {
+        reason,
+        senderEmail: client.senderEmail,
+        senderName: client.senderName,
+      },
+      { database, includeDraft: true },
+    );
 
-  await voidSentEnvelope(
-    client.userId,
-    envelope.id,
-    {
-      reason,
-      senderEmail: client.senderEmail,
-      senderName: client.senderName,
-    },
-    { database },
-  );
+  if (envelope.status === "draft") {
+    // Taken so a create or send call still setting this draft up finishes
+    // before it is closed, rather than sending it after.
+    const lease = await takeLease(envelope.id, database);
+
+    if (lease === null) {
+      throw inProgress(envelope.id);
+    }
+
+    try {
+      await voidIt();
+    } finally {
+      await releaseLease(envelope.id, lease, database);
+    }
+  } else {
+    await voidIt();
+  }
 
   return getApiEnvelopeStatus(client, envelope.id, database);
 }

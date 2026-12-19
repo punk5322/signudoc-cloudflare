@@ -1075,3 +1075,98 @@ test("the firm's reference finds the same envelope as a draft, once sent and onc
     404,
   );
 });
+
+test("the firm's system closes a draft with the void call, and its webhook hears it", async (t) => {
+  const sent = captureWebhooks(t);
+  const hookA = await addApiClientWebhook(
+    {
+      clientId: firmA.client.id,
+      events: ["sent", "voided"],
+      url: "https://203.0.113.10/a",
+    },
+    database,
+    { resolve: noLookup },
+  );
+
+  try {
+    const x = tag();
+    const request = await createRequest(x, { send: false });
+    const draft = await createApiEnvelope(firmA.client, request, { database });
+    const id = draft.envelope.id;
+
+    // Held while another request is still setting the draft up.
+    await database.query(
+      `update envelopes set api_lease_until = $2 where id = $1`,
+      [id, Math.floor(Date.now() / 1000) + 60],
+    );
+    await rejectsWith(
+      voidApiEnvelope(firmA.client, id, "Matter withdrawn", database),
+      409,
+    );
+    await database.query(
+      `update envelopes set api_lease_until = null where id = $1`,
+      [id],
+    );
+    await rejectsWith(
+      voidApiEnvelope(firmB.client, id, "Matter withdrawn", database),
+      404,
+    );
+
+    const closed = await voidApiEnvelope(
+      firmA.client,
+      id,
+      "Matter withdrawn",
+      database,
+    );
+
+    assert.equal(closed.status, "voided");
+    assert.ok(closed.voidedAt);
+    assert.equal(closed.sentAt, null);
+
+    // Like any voided envelope, it keeps a certificate of what happened.
+    const row = await database.query<{ evidence: string | null }>(
+      `select evidence_sha256 as evidence from envelopes where id = $1`,
+      [id],
+    );
+
+    assert.match(row.rows[0]!.evidence ?? "", /^[0-9a-f]{64}$/);
+
+    // It cannot be sent or made again, and nobody was ever emailed.
+    await rejectsWith(
+      sendApiEnvelope(
+        firmA.client,
+        id,
+        { permittedUseConfirmed: true },
+        database,
+      ),
+      409,
+    );
+    const again = await createApiEnvelope(
+      firmA.client,
+      { ...request, fields: twoSignatureFields, send: true },
+      { database },
+    );
+
+    assert.equal(again.created, false);
+    assert.equal(again.envelope.status, "voided");
+    for (const signer of signers(x)) {
+      assert.equal((await outboxFor(signer.email)).length, 0);
+    }
+
+    await settled([hookA.id]);
+    const heard = sent
+      .filter((request) => request.url.endsWith("/a"))
+      .map((request) => JSON.parse(request.body) as Payload);
+
+    assert.deepEqual(
+      heard.map((payload) => [
+        payload.type,
+        payload.data.envelope.id,
+        payload.data.envelope.externalRef,
+      ]),
+      [["envelope.voided", id, `matter-${x}`]],
+    );
+  } finally {
+    await removeEndpoints([hookA.id]);
+  }
+});

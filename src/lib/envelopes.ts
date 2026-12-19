@@ -191,6 +191,12 @@ type SendDraftEnvelopeOptions = {
 
 type VoidEnvelopeOptions = {
   database?: DbPool;
+  /**
+   * Also closes a draft, which the private API needs: a firm's system has no
+   * other way to tell SignuDoc, and to hear back, that a draft it made will
+   * not be sent. Nobody was invited, so nobody is emailed.
+   */
+  includeDraft?: boolean;
 };
 
 type EnvelopeRow = {
@@ -3238,7 +3244,7 @@ export async function voidSentEnvelope(
   userId: string,
   envelopeId: string,
   input: VoidEnvelopeInput,
-  { database = getDb() }: VoidEnvelopeOptions = {},
+  { database = getDb(), includeDraft = false }: VoidEnvelopeOptions = {},
 ): Promise<VoidEnvelopeResult> {
   const envelope = await getEnvelopeByIdForUser(userId, envelopeId, database);
 
@@ -3246,7 +3252,9 @@ export async function voidSentEnvelope(
     throw new EnvelopeMutationError("Envelope not found.", 404);
   }
 
-  if (envelope.status !== "sent") {
+  const voidedFrom = envelope.status;
+
+  if (voidedFrom !== "sent" && !(includeDraft && voidedFrom === "draft")) {
     throw new EnvelopeMutationError("Only sent envelopes can be voided.", 409);
   }
 
@@ -3390,9 +3398,13 @@ export async function voidSentEnvelope(
         throw new EnvelopeMutationError("Envelope not found.", 404);
       }
 
-      if (persistedEnvelope.status !== "sent") {
+      // The signers to notify were read from the status seen above; a draft
+      // sent in the meantime has an invited signer this void would not tell.
+      if (persistedEnvelope.status !== voidedFrom) {
         throw new EnvelopeMutationError(
-          "Only sent envelopes can be voided.",
+          voidedFrom === "draft"
+            ? "This draft was sent meanwhile. Void it again."
+            : "Only sent envelopes can be voided.",
           409,
         );
       }
@@ -3409,7 +3421,7 @@ export async function voidSentEnvelope(
             recipient_evidence_sha256 = $7
           WHERE id = $4
             AND user_id = $5
-            AND status = 'sent'
+            AND status = $8
         `,
         [
           certificate.key,
@@ -3419,6 +3431,7 @@ export async function voidSentEnvelope(
           userId,
           certificate.sha256,
           recipientCertificateSha256,
+          voidedFrom,
         ],
       );
 

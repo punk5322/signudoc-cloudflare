@@ -22,6 +22,9 @@ release says when it does.
   to the API's file calls. The install's own webhooks are unchanged and
   Settings does not list a firm's. This release changes the database: run
   the migrations.
+- The void call also closes a draft made through the API: the draft is
+  voided without emailing anyone, and the firm's webhook hears
+  `envelope.voided`.
 - A request that outlived its lease no longer ends the lease of the
   request that took over from it.
 
