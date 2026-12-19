@@ -8,6 +8,15 @@ release says when it does.
 
 ## [Unreleased]
 
+### Envelopes
+
+- Place fields with AI now asks what kind of document it is: any document, a
+  legal agreement or a medical form. The legal and medical choices tell the
+  model to look for client and attorney signatures, patient signatures and the
+  date of birth, claim number and provider blanks.
+- Text and number fields have a label box that suggests common legal and
+  medical labels, such as Patient name or Claim number, as you type.
+
 ## [0.4.0] - 2026-11-17
 
 A name field, and fixes for nine reported bugs. This release changes the

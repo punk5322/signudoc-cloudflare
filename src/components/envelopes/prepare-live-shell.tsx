@@ -25,6 +25,7 @@ import {
   type SetStateAction,
 } from "react";
 
+import { aiFieldPresets, type AiFieldPreset } from "@/lib/ai-fields";
 import { type PrepareEnvelopeData } from "@/lib/envelopes";
 import {
   describeChoiceFieldProblem,
@@ -66,6 +67,7 @@ import {
 import { InteractivePlacedField } from "./interactive-placed-field";
 import { PdfPageCanvas } from "./pdf-page-canvas";
 import { getSignerPalette } from "./signer-palette";
+import { suggestFieldLabels } from "@/lib/field-label-suggestions";
 
 type PrepareFieldType = FieldPlacement["type"];
 
@@ -367,9 +369,7 @@ async function parseJsonResponse<T>(
   response: Response,
 ): Promise<{ data: T | null; error: string | null }> {
   const payload = (await response.json().catch(() => null)) as
-    | { error?: string }
-    | T
-    | null;
+    { error?: string } | T | null;
 
   if (!response.ok) {
     return {
@@ -467,6 +467,7 @@ function PrepareLiveShellContent({
   const [isContinuing, setIsContinuing] = useState(false);
   const [isPlacingWithAi, setIsPlacingWithAi] = useState(false);
   const [aiMessage, setAiMessage] = useState<string | null>(null);
+  const [aiPreset, setAiPreset] = useState<AiFieldPreset>("general");
   const [isFieldInteracting, setIsFieldInteracting] = useState(false);
   const [isDocumentPanning, setIsDocumentPanning] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(DEFAULT_DOCUMENT_ZOOM_LEVEL);
@@ -721,6 +722,8 @@ function PrepareLiveShellContent({
 
     try {
       const response = await fetch(`/api/envelopes/${envelopeId}/ai-fields`, {
+        body: JSON.stringify({ preset: aiPreset }),
+        headers: { "content-type": "application/json" },
         method: "POST",
       });
       const payload = await parseJsonResponse<{
@@ -762,6 +765,8 @@ function PrepareLiveShellContent({
       isPlacing={isPlacingWithAi}
       message={aiMessage}
       onPlace={() => void handlePlaceWithAi()}
+      onPresetChange={setAiPreset}
+      preset={aiPreset}
     />
   );
 
@@ -901,16 +906,12 @@ function PrepareLiveShellContent({
                 <DocumentZoomControls
                   onDecrease={() =>
                     setZoomLevel((currentZoom) =>
-                      clampDocumentZoomLevel(
-                        currentZoom - DOCUMENT_ZOOM_STEP,
-                      ),
+                      clampDocumentZoomLevel(currentZoom - DOCUMENT_ZOOM_STEP),
                     )
                   }
                   onIncrease={() =>
                     setZoomLevel((currentZoom) =>
-                      clampDocumentZoomLevel(
-                        currentZoom + DOCUMENT_ZOOM_STEP,
-                      ),
+                      clampDocumentZoomLevel(currentZoom + DOCUMENT_ZOOM_STEP),
                     )
                   }
                   onReset={() => setZoomLevel(DEFAULT_DOCUMENT_ZOOM_LEVEL)}
@@ -963,7 +964,9 @@ function PrepareLiveShellContent({
 
               <div className="flex justify-center lg:justify-end">
                 <SaveStatusIndicator
-                  onRetrySave={() => void persistFields(currentFieldsRef.current)}
+                  onRetrySave={() =>
+                    void persistFields(currentFieldsRef.current)
+                  }
                   saveError={saveError}
                   saveState={saveState}
                 />
@@ -1267,19 +1270,52 @@ const fieldToolIcons: Record<PrepareFieldType, LucideIcon> = {
   text: TypeIcon,
 };
 
+const aiPresetLabels: Record<AiFieldPreset, string> = {
+  general: "Any document",
+  legal: "Legal agreement",
+  medical: "Medical form",
+};
+
 function AiPlacementButton({
   enabled,
   isPlacing,
   message,
   onPlace,
+  onPresetChange,
+  preset,
 }: {
   enabled: boolean;
   isPlacing: boolean;
   message: string | null;
   onPlace: () => void;
+  onPresetChange: (preset: AiFieldPreset) => void;
+  preset: AiFieldPreset;
 }) {
+  const selectId = useId();
+
   return (
     <div className="grid gap-2 border-t border-(--surface-strong) pt-3">
+      <label
+        className="px-1 text-[0.8125rem] font-semibold text-(--secondary)"
+        htmlFor={selectId}
+      >
+        Kind of document
+      </label>
+      <select
+        className="field-input"
+        disabled={!enabled || isPlacing}
+        id={selectId}
+        onChange={(event) =>
+          onPresetChange(event.target.value as AiFieldPreset)
+        }
+        value={preset}
+      >
+        {aiFieldPresets.map((value) => (
+          <option key={value} value={value}>
+            {aiPresetLabels[value]}
+          </option>
+        ))}
+      </select>
       <Button
         disabled={!enabled || isPlacing}
         onClick={onPlace}
@@ -1368,7 +1404,9 @@ function SignerCard({
             .join("")}
         </span>
         <div className="min-w-0">
-          <p className="truncate text-sm font-bold text-(--fg)">{signer.name}</p>
+          <p className="truncate text-sm font-bold text-(--fg)">
+            {signer.name}
+          </p>
           <p className="mt-0.5 text-xs text-(--secondary)">
             {fieldCount} field{fieldCount === 1 ? "" : "s"} placed
           </p>
@@ -1397,7 +1435,9 @@ function EmptyFieldInspector({
   return (
     <div className="well px-4 py-4">
       <p className="text-sm font-bold text-(--fg)">
-        {activeTool ? `${activeTool.label} ready to place` : "No field selected"}
+        {activeTool
+          ? `${activeTool.label} ready to place`
+          : "No field selected"}
       </p>
       <p className="mt-1.5 text-sm leading-6 text-(--secondary)">
         {activeTool
@@ -1628,6 +1668,35 @@ function FieldEditor({
                 ? "One choice per line. Add at least two."
                 : `One choice per line. ${String(optionCount)} of up to ${String(MAX_FIELD_OPTIONS)}. The signer picks one.`}
             </p>
+          </div>
+        ) : null}
+
+        {field.type === "text" || field.type === "number" ? (
+          <div>
+            <label
+              className="block px-1 text-[0.8125rem] font-semibold text-(--secondary)"
+              htmlFor={labelId}
+            >
+              What the signer enters
+            </label>
+            <input
+              autoComplete="off"
+              className="field-input mt-2"
+              id={labelId}
+              list={`${labelId}-suggestions`}
+              maxLength={120}
+              onChange={(event) => {
+                setLabelDraft(event.target.value);
+                onSetLabel(event.target.value.trim() || undefined);
+              }}
+              placeholder="Patient name"
+              value={shownLabel}
+            />
+            <datalist id={`${labelId}-suggestions`}>
+              {suggestFieldLabels(shownLabel).map((suggestion) => (
+                <option key={suggestion} value={suggestion} />
+              ))}
+            </datalist>
           </div>
         ) : null}
 
@@ -1913,20 +1982,18 @@ function setFieldRequired(
   required: boolean,
   setFields: Dispatch<SetStateAction<PrepareField[]>>,
 ) {
-  setFields((currentFields) =>
-    {
-      const target = currentFields.find((field) => field.id === fieldId);
+  setFields((currentFields) => {
+    const target = currentFields.find((field) => field.id === fieldId);
 
-      if (!target || !canBeOptional(target.type)) {
-        return currentFields;
-      }
+    if (!target || !canBeOptional(target.type)) {
+      return currentFields;
+    }
 
-      // A radio group is required or optional as a whole.
-      return currentFields.map((field) =>
-        isSameChoice(target, field) ? { ...field, required } : field,
-      );
-    },
-  );
+    // A radio group is required or optional as a whole.
+    return currentFields.map((field) =>
+      isSameChoice(target, field) ? { ...field, required } : field,
+    );
+  });
 }
 
 function deleteField(
