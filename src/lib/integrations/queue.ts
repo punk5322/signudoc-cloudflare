@@ -70,6 +70,11 @@ export async function enqueueEnvelopeEvent(
         $3::text, $4::bigint, $4::bigint
       FROM webhook_endpoints
       WHERE $1::text = ANY(events)
+        -- A firm's endpoint hears only about the envelopes that firm made.
+        AND (
+          api_client_id IS NULL
+          OR api_client_id = (SELECT api_client_id FROM envelopes WHERE id = $2::text)
+        )
       UNION ALL
       SELECT gen_random_uuid()::text, 'drive', NULL, $1::text, $2::text,
         $3::text, $4::bigint, $4::bigint

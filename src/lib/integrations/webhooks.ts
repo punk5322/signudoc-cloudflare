@@ -14,9 +14,11 @@ import {
 import type { WebhookEvent } from "./queue.ts";
 import { generateWebhookSecret } from "./webhook-signing.ts";
 
-// The webhook endpoints an administrator added in Settings. The signing
-// secret is returned once, by createWebhookEndpoint, and otherwise kept
-// encrypted (the same scheme as the seal key in seal-identity.ts).
+// The webhook endpoints an administrator added in Settings, and those added
+// for one firm of the private API (api_client_id set, see private-api.ts).
+// Settings lists, counts and removes only its own. The signing secret is
+// returned once, by createWebhookEndpoint, and otherwise kept encrypted (the
+// same scheme as the seal key in seal-identity.ts).
 
 const SECRET_CONTEXT = "signudoc/webhook-secret/v1";
 export const MAX_ENDPOINTS = 10;
@@ -51,7 +53,7 @@ export async function listWebhookEndpoints(
 ): Promise<WebhookEndpoint[]> {
   const endpoints = await queryMany<Omit<WebhookEndpoint, "recentDeliveries">>(
     database,
-    `SELECT id, url, events, created_at AS "createdAt" FROM webhook_endpoints ORDER BY created_at`,
+    `SELECT id, url, events, created_at AS "createdAt" FROM webhook_endpoints WHERE api_client_id IS NULL ORDER BY created_at`,
   );
   const deliveries = await queryMany<WebhookDelivery & { endpointId: string }>(
     database,
@@ -90,7 +92,7 @@ export async function countWebhookEndpoints(
 ): Promise<number> {
   const row = await queryOne<{ count: string }>(
     database,
-    "SELECT count(*) AS count FROM webhook_endpoints",
+    "SELECT count(*) AS count FROM webhook_endpoints WHERE api_client_id IS NULL",
   );
 
   return Number(row?.count ?? 0);
@@ -98,7 +100,12 @@ export async function countWebhookEndpoints(
 
 /** Adds an endpoint and returns it with its secret, the only time it is shown. */
 export async function createWebhookEndpoint(
-  input: { createdBy: string; events: WebhookEvent[]; url: string },
+  input: {
+    apiClientId?: string;
+    createdBy: string | null;
+    events: WebhookEvent[];
+    url: string;
+  },
   database: DbExecutor = getDb(),
 ): Promise<{ id: string; secret: string }> {
   const id = randomUUID();
@@ -106,8 +113,8 @@ export async function createWebhookEndpoint(
 
   await database.query(
     `
-      INSERT INTO webhook_endpoints (id, url, events, secret_encrypted, created_by, created_at)
-      VALUES ($1, $2, $3, $4, $5, $6)
+      INSERT INTO webhook_endpoints (id, url, events, secret_encrypted, created_by, created_at, api_client_id)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
     `,
     [
       id,
@@ -116,6 +123,7 @@ export async function createWebhookEndpoint(
       encryptPrivateKey(secret, secretKeyFor(SECRET_CONTEXT)),
       input.createdBy,
       Math.floor(Date.now() / 1000),
+      input.apiClientId ?? null,
     ],
   );
 
@@ -129,7 +137,7 @@ export async function deleteWebhookEndpoint(
 ): Promise<string | null> {
   const row = await queryOne<{ url: string }>(
     database,
-    "DELETE FROM webhook_endpoints WHERE id = $1 RETURNING url",
+    "DELETE FROM webhook_endpoints WHERE id = $1 AND api_client_id IS NULL RETURNING url",
     [id],
   );
 
@@ -141,8 +149,10 @@ export async function webhookEndpointExists(
   database: DbExecutor = getDb(),
 ): Promise<boolean> {
   return (
-    (await queryOne(database, "SELECT 1 FROM webhook_endpoints WHERE id = $1", [
-      id,
-    ])) !== null
+    (await queryOne(
+      database,
+      "SELECT 1 FROM webhook_endpoints WHERE id = $1 AND api_client_id IS NULL",
+      [id],
+    )) !== null
   );
 }

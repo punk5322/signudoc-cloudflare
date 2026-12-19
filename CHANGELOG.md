@@ -8,6 +8,26 @@ release says when it does.
 
 ## [Unreleased]
 
+### Private API
+
+- A firm's own system can make, send and follow envelopes with a key, and
+  fetch the sealed PDF and audit certificate once every signer signed,
+  each checked against the fingerprint recorded when it was sealed. Keys
+  belong to one firm, which sees only its own envelopes, and a repeated
+  request makes no second envelope. See docs/private-api.md. This release
+  changes the database: run the migrations.
+- A firm can have webhooks of its own, added with `npm run api-clients --
+--add-webhook`. They hear only about that firm's envelopes, including a
+  send by its staff from the editor, and carry its `externalRef` and links
+  to the API's file calls. The install's own webhooks are unchanged and
+  Settings does not list a firm's. This release changes the database: run
+  the migrations.
+- The void call also closes a draft made through the API: the draft is
+  voided without emailing anyone, and the firm's webhook hears
+  `envelope.voided`.
+- A request that outlived its lease no longer ends the lease of the
+  request that took over from it.
+
 ## [0.4.0] - 2026-11-17
 
 A name field, and fixes for nine reported bugs. This release changes the

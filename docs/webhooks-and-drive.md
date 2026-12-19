@@ -4,7 +4,7 @@ Both are set up by an administrator under Settings, Integrations. Neither is ava
 
 ## Webhooks
 
-Add an HTTPS URL and pick the events to send:
+Add an HTTPS URL and pick the events to send. These endpoints hear about every envelope on the install. A firm that uses the [private API](private-api.md#events) gets webhooks of its own, which hear only about its envelopes and are not listed here.
 
 | Event                | When                                         | `data` has              |
 | -------------------- | -------------------------------------------- | ----------------------- |
