@@ -108,8 +108,8 @@ export function UpdatesPanel({
             check.updateAvailable ? (
               <div className="space-y-4" role="status">
                 <p className="notice notice-accent">
-                  <strong>Version {check.latest.version}</strong> is out. This site runs{" "}
-                  {check.current}.
+                  <strong>Version {check.latest.version}</strong> is out. This
+                  site runs {check.current}.
                 </p>
                 {check.latest.notes ? (
                   <div className="space-y-2">

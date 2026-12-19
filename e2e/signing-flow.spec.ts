@@ -277,9 +277,7 @@ test("a new install is set up, a sender sends a PDF and a recipient signs it", a
     });
 
     // Emails carry the organization's name, not the product's.
-    expect(verificationEmail.text).toContain(
-      `Sent by ${ORGANIZATION_NAME}.`,
-    );
+    expect(verificationEmail.text).toContain(`Sent by ${ORGANIZATION_NAME}.`);
 
     await page.goto(
       extractLink(verificationEmail.text, "/api/auth/verify-email"),
