@@ -12,6 +12,15 @@ import {
   voidSentEnvelope,
 } from "./envelopes.ts";
 import { getDb, queryOne, type DbPool } from "./db/connection.ts";
+import { isWebhookEvent, WEBHOOK_EVENTS } from "./integrations/queue.ts";
+import {
+  checkWebhookTarget,
+  type ResolveAddresses,
+} from "./integrations/webhook-url.ts";
+import {
+  createWebhookEndpoint,
+  MAX_ENDPOINTS,
+} from "./integrations/webhooks.ts";
 import { ReminderMutationError, sendManualEnvelopeNudge } from "./reminders.ts";
 import { envelopeTitleSchema } from "./schemas/common.ts";
 import { sendEnvelopeOptionsSchema } from "./schemas/envelope.ts";
@@ -178,6 +187,77 @@ export async function revokeApiKey(
   const result = await database.query(
     `UPDATE api_keys SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL`,
     [keyId, unixNow()],
+  );
+
+  return result.rowCount === 1;
+}
+
+// ---------------------------------------------------------------------------
+// A firm's webhook endpoints
+
+/** Per firm, as Settings allows per site. */
+export const MAX_CLIENT_WEBHOOKS = MAX_ENDPOINTS;
+
+/**
+ * Adds a webhook endpoint that is sent only the events of the envelopes
+ * this firm made through the API. The URL passes the same check as one
+ * added in Settings, and the secret is returned once, here.
+ */
+export async function addApiClientWebhook(
+  input: { clientId: string; events: readonly string[]; url: string },
+  database: DbPool = getDb(),
+  { resolve }: { resolve?: ResolveAddresses } = {},
+): Promise<{ id: string; secret: string }> {
+  const events = [...new Set(input.events)];
+
+  if (events.length === 0 || !events.every(isWebhookEvent)) {
+    throw new PrivateApiError(
+      `Pick events from: ${WEBHOOK_EVENTS.join(", ")}.`,
+      400,
+    );
+  }
+
+  const problem = await checkWebhookTarget(input.url, { resolve });
+
+  if (problem) {
+    throw new PrivateApiError(problem, 400);
+  }
+
+  const client = await queryOne<{ count: string }>(
+    database,
+    `SELECT (SELECT count(*) FROM webhook_endpoints WHERE api_client_id = c.id) AS count FROM api_clients c WHERE c.id = $1`,
+    [input.clientId],
+  );
+
+  if (!client) {
+    throw new PrivateApiError("No firm has that client id.", 404);
+  }
+
+  if (Number(client.count) >= MAX_CLIENT_WEBHOOKS) {
+    throw new PrivateApiError(
+      `A firm can have up to ${String(MAX_CLIENT_WEBHOOKS)} webhooks.`,
+      409,
+    );
+  }
+
+  return createWebhookEndpoint(
+    {
+      apiClientId: input.clientId,
+      createdBy: null,
+      events,
+      url: input.url,
+    },
+    database,
+  );
+}
+
+export async function removeApiClientWebhook(
+  endpointId: string,
+  database: DbPool = getDb(),
+): Promise<boolean> {
+  const result = await database.query(
+    `DELETE FROM webhook_endpoints WHERE id = $1 AND api_client_id IS NOT NULL`,
+    [endpointId],
   );
 
   return result.rowCount === 1;
@@ -397,8 +477,10 @@ export async function findApiEnvelopeByExternalRef(
 // ---------------------------------------------------------------------------
 // The lease: one request at a time sets up or sends a firm's draft
 
-async function takeLease(envelopeId: string, database: DbPool) {
+/** The lease's end, which identifies it, or null when another request holds one. */
+export async function takeLease(envelopeId: string, database: DbPool) {
   const now = unixNow();
+  const leaseUntil = now + LEASE_SECONDS;
   const result = await database.query(
     `
       UPDATE envelopes SET api_lease_until = $2
@@ -406,16 +488,26 @@ async function takeLease(envelopeId: string, database: DbPool) {
         AND status = 'draft'
         AND (api_lease_until IS NULL OR api_lease_until < $3)
     `,
-    [envelopeId, now + LEASE_SECONDS, now],
+    [envelopeId, leaseUntil, now],
   );
 
-  return result.rowCount === 1;
+  return result.rowCount === 1 ? leaseUntil : null;
 }
 
-async function releaseLease(envelopeId: string, database: DbPool) {
+/**
+ * Ends this request's lease only. A request that outlived its lease (a slow
+ * call whose caller gave up and asked again) must not end the lease of the
+ * request that took over; that one's lease has a later end, since a lease is
+ * taken only once the last one has run out.
+ */
+export async function releaseLease(
+  envelopeId: string,
+  leaseUntil: number,
+  database: DbPool,
+) {
   await database.query(
-    `UPDATE envelopes SET api_lease_until = NULL WHERE id = $1`,
-    [envelopeId],
+    `UPDATE envelopes SET api_lease_until = NULL WHERE id = $1 AND api_lease_until = $2`,
+    [envelopeId, leaseUntil],
   );
 }
 
@@ -632,6 +724,7 @@ export async function createApiEnvelope(
   const pdfHash = createHash("sha256").update(pdf).digest("hex");
   let envelope = await findByExternalRef(client, request.externalRef, database);
   let created = false;
+  const createdLease = unixNow() + LEASE_SECONDS;
 
   if (!envelope) {
     try {
@@ -641,7 +734,7 @@ export async function createApiEnvelope(
           apiOrigin: {
             clientId: client.id,
             externalRef: request.externalRef,
-            leaseUntil: unixNow() + LEASE_SECONDS,
+            leaseUntil: createdLease,
           },
           sourcePdf: {
             body: pdf,
@@ -689,7 +782,9 @@ export async function createApiEnvelope(
     return { created, envelope: await describe(envelope, database) };
   }
 
-  if (!created && !(await takeLease(envelope.id, database))) {
+  const lease = created ? createdLease : await takeLease(envelope.id, database);
+
+  if (lease === null) {
     throw inProgress(envelope.id);
   }
 
@@ -714,7 +809,7 @@ export async function createApiEnvelope(
       await sendAsClient(client, envelope.id, sendOptions, database);
     }
   } finally {
-    await releaseLease(envelope.id, database);
+    await releaseLease(envelope.id, lease, database);
   }
 
   return {
@@ -755,14 +850,16 @@ export async function sendApiEnvelope(
     });
   }
 
-  if (!(await takeLease(envelope.id, database))) {
+  const lease = await takeLease(envelope.id, database);
+
+  if (lease === null) {
     throw inProgress(envelope.id);
   }
 
   try {
     await sendAsClient(client, envelope.id, options, database);
   } finally {
-    await releaseLease(envelope.id, database);
+    await releaseLease(envelope.id, lease, database);
   }
 
   return getApiEnvelopeStatus(client, envelope.id, database);

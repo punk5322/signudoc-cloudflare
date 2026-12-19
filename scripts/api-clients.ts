@@ -8,6 +8,8 @@
 //   npm run api-clients -- --create --name "Firm name" --email sender@firm.example
 //   npm run api-clients -- --add-key --client <client id>
 //   npm run api-clients -- --revoke --key <key id>
+//   npm run api-clients -- --add-webhook --client <client id> --url https://... [--events completed,signed]
+//   npm run api-clients -- --remove-webhook --webhook <webhook id>
 //
 // --create binds the firm to an existing sender account, which owns and
 // sends the firm's envelopes. Make that account (and verify its email) in
@@ -15,10 +17,13 @@
 
 import pg from "pg";
 
+import { WEBHOOK_EVENTS } from "../src/lib/integrations/queue.ts";
 import {
+  addApiClientWebhook,
   createApiClient,
   issueApiKey,
   PrivateApiError,
+  removeApiClientWebhook,
   revokeApiKey,
 } from "../src/lib/private-api.ts";
 
@@ -71,6 +76,27 @@ async function main() {
       const revoked = await revokeApiKey(requireArgument("--key"), database);
 
       console.log(revoked ? "Revoked." : "No active key has that id.");
+    } else if (process.argv.includes("--add-webhook")) {
+      const added = await addApiClientWebhook(
+        {
+          clientId: requireArgument("--client"),
+          events: (readArgument("--events") ?? WEBHOOK_EVENTS.join(","))
+            .split(",")
+            .map((event) => event.trim()),
+          url: requireArgument("--url"),
+        },
+        database,
+      );
+
+      console.log(`webhook ${added.id}`);
+      console.log(`secret  ${added.secret}   (shown once; store it now)`);
+    } else if (process.argv.includes("--remove-webhook")) {
+      const removed = await removeApiClientWebhook(
+        requireArgument("--webhook"),
+        database,
+      );
+
+      console.log(removed ? "Removed." : "No firm webhook has that id.");
     } else if (process.argv.includes("--list")) {
       const result = await database.query<{
         client: string;
@@ -98,8 +124,31 @@ async function main() {
       `);
 
       console.table(result.rows);
+
+      const webhooks = await database.query<{
+        client: string;
+        events: string[];
+        url: string;
+        webhook: string;
+      }>(`
+        SELECT api_client_id AS client, id AS webhook, url, events
+        FROM webhook_endpoints
+        WHERE api_client_id IS NOT NULL
+        ORDER BY api_client_id, created_at
+      `);
+
+      // Only the host: a URL's path or query can carry the receiver's token.
+      console.table(
+        webhooks.rows.map((row) => ({
+          ...row,
+          events: row.events.join(","),
+          url: new URL(row.url).host,
+        })),
+      );
     } else {
-      console.error("Pass --list, --create, --add-key or --revoke.");
+      console.error(
+        "Pass --list, --create, --add-key, --revoke, --add-webhook or --remove-webhook.",
+      );
       process.exitCode = 1;
     }
   } catch (error) {

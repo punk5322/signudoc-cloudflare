@@ -48,13 +48,19 @@ export type WebhookPayload = {
   createdAt: string;
   data: {
     envelope?: {
+      /** Endpoints of a private API firm only: the firm's own reference. */
+      externalRef?: string | null;
       id: string;
       status: string;
       title: string;
       url: string | null;
     };
     signer?: { email: string; id: string; name: string; order: number | null };
-    /** Completed envelopes only. Both need a signed-in sender. */
+    /**
+     * Completed envelopes only. Both need a signed-in sender, except at a
+     * private API firm's endpoint, where they are the API's file routes and
+     * take the firm's key.
+     */
     documents?: { certificateUrl: string; signedPdfUrl: string };
     message?: string;
   };
@@ -63,7 +69,14 @@ export type WebhookPayload = {
 export function buildWebhookPayload(input: {
   appUrl: string | null;
   deliveryId: string;
-  envelope: { id: string; status: string; title: string } | null;
+  envelope: {
+    externalRef?: string | null;
+    id: string;
+    status: string;
+    title: string;
+  } | null;
+  /** The endpoint belongs to a private API firm (docs/private-api.md). */
+  forApiClient?: boolean;
   event: string;
   metadata: Record<string, unknown> | null;
   occurredAt: number;
@@ -90,6 +103,9 @@ export function buildWebhookPayload(input: {
         status: envelope.status,
         title: envelope.title,
         url: appLink(`/envelopes/${envelope.id}`),
+        ...(input.forApiClient
+          ? { externalRef: envelope.externalRef ?? null }
+          : {}),
       },
     },
     id: input.deliveryId,
@@ -110,12 +126,21 @@ export function buildWebhookPayload(input: {
   }
 
   if (input.event === "completed" && input.appUrl) {
-    const download = `/api/envelopes/${envelope.id}/download?type=`;
+    if (input.forApiClient) {
+      const files = `/api/v1/envelopes/${envelope.id}`;
 
-    payload.data.documents = {
-      certificateUrl: appLink(`${download}evidence`) ?? "",
-      signedPdfUrl: appLink(`${download}signed`) ?? "",
-    };
+      payload.data.documents = {
+        certificateUrl: appLink(`${files}/certificate`) ?? "",
+        signedPdfUrl: appLink(`${files}/signed-pdf`) ?? "",
+      };
+    } else {
+      const download = `/api/envelopes/${envelope.id}/download?type=`;
+
+      payload.data.documents = {
+        certificateUrl: appLink(`${download}evidence`) ?? "",
+        signedPdfUrl: appLink(`${download}signed`) ?? "",
+      };
+    }
   }
 
   return payload;
@@ -141,9 +166,13 @@ async function attemptWebhook(
   delivery: DeliveryRow,
   database: DbExecutor,
 ): Promise<AttemptResult> {
-  const endpoint = await queryOne<{ secretEncrypted: string; url: string }>(
+  const endpoint = await queryOne<{
+    apiClientId: string | null;
+    secretEncrypted: string;
+    url: string;
+  }>(
     database,
-    `SELECT url, secret_encrypted AS "secretEncrypted" FROM webhook_endpoints WHERE id = $1`,
+    `SELECT url, secret_encrypted AS "secretEncrypted", api_client_id AS "apiClientId" FROM webhook_endpoints WHERE id = $1`,
     [delivery.endpointId],
   );
 
@@ -168,7 +197,12 @@ async function attemptWebhook(
     return { error: blocked, ok: false, permanent: true };
   }
 
-  let envelope: { id: string; status: string; title: string } | null = null;
+  let envelope: {
+    externalRef: string | null;
+    id: string;
+    status: string;
+    title: string;
+  } | null = null;
   let audit: {
     createdAt: number;
     metadata: Record<string, unknown> | null;
@@ -176,9 +210,14 @@ async function attemptWebhook(
 
   if (delivery.event !== "test") {
     [envelope, audit] = await Promise.all([
-      queryOne<{ id: string; status: string; title: string }>(
+      queryOne<{
+        externalRef: string | null;
+        id: string;
+        status: string;
+        title: string;
+      }>(
         database,
-        "SELECT id, status, title FROM envelopes WHERE id = $1",
+        `SELECT id, status, title, external_ref AS "externalRef" FROM envelopes WHERE id = $1`,
         [delivery.envelopeId],
       ),
       queryOne<{ createdAt: number; metadata: Record<string, unknown> | null }>(
@@ -203,6 +242,7 @@ async function attemptWebhook(
       deliveryId: delivery.id,
       envelope,
       event: delivery.event,
+      forApiClient: endpoint.apiClientId !== null,
       metadata: audit?.metadata ?? null,
       occurredAt: audit?.createdAt ?? delivery.createdAt,
     }),

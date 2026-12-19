@@ -19,7 +19,8 @@ A firm's own system, such as a case management system, can make, send and follow
 
    It prints the firm's id, the key's id and the key. Store the key in the firm's system now.
 
-3. Later: `--add-key --client <firm id>` makes another key, `--revoke --key <key id>` stops one at once, and `--list` shows every firm and key with when each was last used.
+3. To hear about the firm's envelopes, add its webhook as [Events](#events) says.
+4. Later: `--add-key --client <firm id>` makes another key, `--revoke --key <key id>` stops one at once, and `--list` shows every firm and key with when each was last used.
 
 ## Calls
 
@@ -78,9 +79,9 @@ All bodies and answers are JSON unless said otherwise. Answers are never cached.
 - `pdfBase64` is one PDF of up to 20 MB, checked as an upload in the browser is.
 - `signers` sign in `order` (1 to 10 signers). Left out, the list order is used.
 - `fields` place each signer's fields: `signer` is the signer's `order`; `page` counts from 1; `x`, `y`, `width` and `height` are fractions of the page from its top-left corner. `type` is one of `signature`, `initials`, `date`, `name`, `text`, `checkbox`, `number`, `dropdown` or `radio`, with `options` for a dropdown and `groupId` for radio buttons, as in the editor. Every signer needs at least one `signature` field to send.
-- `send` defaults to `true`. With `false`, the call makes a draft and emails nobody; `fields` may then be left out and placed in SignuDoc at the envelope's `url`, and the draft sent there or with the send call.
+- `send` defaults to `true`. With `false`, the call makes a draft and emails nobody; `fields` may then be left out and placed in SignuDoc at the envelope's `url`, and the draft sent there or with the send call ([Placing fields in SignuDoc](#placing-fields-in-signudoc)).
 - `permittedUseConfirmed: true` confirms the envelope is an ordinary business agreement, as the Send button asks in the browser. It is required to send.
-- `aiFields` is refused: AI field placement sends the PDF to an outside model and is offered in the editor only. `webhookUrl` and other unknown keys are ignored; see [Events](#events).
+- `aiFields` is refused: AI field placement sends the PDF to an outside model and is offered in the editor only. `webhookUrl` and other unknown keys are ignored: a firm's webhook is set up once by the operator, as [Events](#events) says.
 
 The answer is the envelope's status (below) and `duplicate`: `201` with `duplicate: false` when this call made it, `200` with `duplicate: true` when it was already there.
 
@@ -150,4 +151,27 @@ Errors are `{ "error": "..." }` with: `400` for a request that cannot be used, `
 
 ## Events
 
-The API sends no events of its own. To hear about signing without asking for the status, add a webhook in Settings, Integrations ([Webhooks and Google Drive](webhooks-and-drive.md)); its events carry the envelope's `id`. A webhook hears about every envelope on the install, so on an install that serves more than one firm, ask for the status instead.
+A firm's own system can hear about its envelopes instead of asking for the status. Whoever runs the install adds the firm's webhook:
+
+```bash
+DATABASE_URL=postgres://... npm run api-clients -- --add-webhook --client <firm id> --url https://cms.firm.example/api/webhooks/signudoc --events sent,completed
+```
+
+It prints the webhook's id and its signing secret, `whsec_...`, shown once: store the secret in the firm's system now. `--events` takes any of `sent`, `viewed`, `signed`, `completed`, `declined`, `voided` and `expired`, every one when left out. `--remove-webhook --webhook <id>` removes it, `--list` shows each firm's webhooks by host, and a firm may have up to 10.
+
+A firm's webhook works as the install's own webhooks do ([Webhooks and Google Drive](webhooks-and-drive.md)): the same URL checks, `X-Signature` header, retries and stable `id`. It differs in two ways:
+
+- It hears only about the firm's own envelopes, whether the API or the firm's staff in the editor made the change, and nothing about any other firm's or the install's other envelopes.
+- `data.envelope` also carries `externalRef`, and for `envelope.completed`, `documents.signedPdfUrl` and `documents.certificateUrl` are the API's own `/api/v1/envelopes/{id}/signed-pdf` and `/certificate` calls, which take the firm's key.
+
+An event says what happened, not that the files are ready: before filing anything, read the status and check `completion`, then fetch the files as [The finished files](#the-finished-files) says.
+
+Settings, Integrations neither lists nor removes a firm's webhooks; those are the operator's, through the command above.
+
+## Placing fields in SignuDoc
+
+A firm's staff can place the fields themselves instead of the firm's system sending them:
+
+1. The firm's system makes the envelope with `"send": false` and no `fields`. The answer's `url` opens the draft in SignuDoc.
+2. Staff signed in to the firm's account open the `url`, place the fields and send it there. Only that account can open, change or send the draft; any other signed-in account gets "not found".
+3. The firm's system hears `envelope.sent` on its webhook, or reads `status` and `sentAt`. A repeated make call for the same `externalRef` answers the sent envelope with `duplicate: true` and sends nothing, and the send call answers `409`.

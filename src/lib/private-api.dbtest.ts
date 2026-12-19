@@ -3,17 +3,31 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, test, type TestContext } from "node:test";
 
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import type pg from "pg";
 
 import { openTestDatabase } from "./db/test-database.ts";
 import { ELECTRONIC_RECORDS_DISCLOSURE_VERSION } from "./electronic-records-disclosure.ts";
-import { createDraftEnvelope } from "./envelopes.ts";
+import {
+  createDraftEnvelope,
+  getEnvelopeDetailDataForUser,
+  getPrepareEnvelopeDataForUser,
+  replaceDraftEnvelopeFields,
+  sendDraftEnvelope,
+} from "./envelopes.ts";
+import { verifyWebhookSignature } from "./integrations/webhook-signing.ts";
+import {
+  createWebhookEndpoint,
+  deleteWebhookEndpoint,
+  listWebhookEndpoints,
+  webhookEndpointExists,
+} from "./integrations/webhooks.ts";
 import { envelopeFileRoute } from "./private-api-file-route.ts";
 import { handleApiRequest } from "./private-api-route.ts";
 import {
+  addApiClientWebhook,
   authenticateApiKey,
   createApiClient,
   createApiEnvelope,
@@ -23,8 +37,11 @@ import {
   issueApiKey,
   nudgeApiEnvelope,
   PrivateApiError,
+  releaseLease,
+  removeApiClientWebhook,
   revokeApiKey,
   sendApiEnvelope,
+  takeLease,
   toPrivateApiError,
   voidApiEnvelope,
   type ApiClient,
@@ -601,4 +618,460 @@ test("nudge reminds the current signer, and void ends a sent envelope", async ()
   );
 
   assert.equal(voided.status, "voided");
+});
+
+// ---------------------------------------------------------------------------
+// Firm webhooks, staff placement in the editor, the lease and lookups. The
+// intents come from the follow-up request: the firm's own system hears that
+// its envelope was sent and completed with the usual signed delivery and URL
+// checks, no other firm hears of it, staff place fields in the editor behind
+// their own sign-in, and a slow or lost response cannot make a second send.
+
+type Captured = { body: string; headers: Headers; url: string };
+
+/** Answers every webhook POST with 204 and keeps what was sent. */
+function captureWebhooks(t: TestContext) {
+  const sent: Captured[] = [];
+
+  t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => {
+    sent.push({
+      body: String(init.body),
+      headers: new Headers(init.headers),
+      url: String(url),
+    });
+
+    return Promise.resolve(new Response(null, { status: 204 }));
+  });
+
+  return sent;
+}
+
+async function waitFor(check: () => Promise<boolean>) {
+  for (let i = 0; i < 200; i++) {
+    if (await check()) {
+      return;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+
+  assert.fail("timed out");
+}
+
+async function deliveries(endpointId: string) {
+  return (
+    await database.query<{ event: string; status: string }>(
+      `select event, status from integration_deliveries where endpoint_id = $1 order by event`,
+      [endpointId],
+    )
+  ).rows;
+}
+
+/** Waits until nothing for these endpoints is still waiting to be sent. */
+async function settled(endpointIds: string[]) {
+  await waitFor(async () => {
+    const result = await database.query(
+      `select 1 from integration_deliveries where endpoint_id = any($1) and status <> 'delivered'`,
+      [endpointIds],
+    );
+
+    return result.rowCount === 0;
+  });
+}
+
+async function removeEndpoints(endpointIds: string[]) {
+  await database.query(`delete from webhook_endpoints where id = any($1)`, [
+    endpointIds,
+  ]);
+}
+
+const noLookup = () => Promise.resolve(["203.0.113.10"]);
+
+type Payload = {
+  data: {
+    documents?: { certificateUrl: string; signedPdfUrl: string };
+    envelope: { externalRef?: string | null; id: string };
+  };
+  type: string;
+};
+
+test("a firm's webhook hears only its own envelopes, signed with its own secret", async (t) => {
+  const sent = captureWebhooks(t);
+  const org = await createWebhookEndpoint(
+    {
+      createdBy: firmA.client.userId,
+      events: ["sent", "completed"],
+      url: "https://203.0.113.10/org",
+    },
+    database,
+  );
+  const hookA = await addApiClientWebhook(
+    {
+      clientId: firmA.client.id,
+      events: ["sent", "completed"],
+      url: "https://203.0.113.10/a",
+    },
+    database,
+    { resolve: noLookup },
+  );
+  const hookB = await addApiClientWebhook(
+    {
+      clientId: firmB.client.id,
+      events: ["sent", "completed"],
+      url: "https://203.0.113.10/b",
+    },
+    database,
+    { resolve: noLookup },
+  );
+  const ids = [org.id, hookA.id, hookB.id];
+
+  try {
+    const x = tag();
+    const made = await createApiEnvelope(firmA.client, await createRequest(x), {
+      database,
+    });
+
+    await settled(ids);
+    for (const signer of signers(x)) {
+      await signFromInvitation(signer.email);
+    }
+    await settled(ids);
+
+    assert.deepEqual(
+      (await deliveries(hookA.id)).map((row) => row.event),
+      ["completed", "sent"],
+    );
+    assert.deepEqual(
+      (await deliveries(org.id)).map((row) => row.event),
+      ["completed", "sent"],
+    );
+    assert.deepEqual(await deliveries(hookB.id), []);
+    assert.ok(!sent.some((request) => request.url.endsWith("/b")));
+
+    const toA = sent.filter((request) => request.url.endsWith("/a"));
+    const completedA = toA
+      .map((request) => JSON.parse(request.body) as Payload)
+      .find((payload) => payload.type === "envelope.completed");
+
+    for (const request of toA) {
+      assert.ok(
+        verifyWebhookSignature(
+          hookA.secret,
+          request.headers.get("x-signature"),
+          request.body,
+        ),
+      );
+      assert.ok(
+        !verifyWebhookSignature(
+          hookB.secret,
+          request.headers.get("x-signature"),
+          request.body,
+        ),
+      );
+    }
+
+    assert.equal(completedA?.data.envelope.id, made.envelope.id);
+    assert.equal(completedA?.data.envelope.externalRef, `matter-${x}`);
+    assert.deepEqual(completedA?.data.documents, {
+      certificateUrl: `https://sign.example.test/api/v1/envelopes/${made.envelope.id}/certificate`,
+      signedPdfUrl: `https://sign.example.test/api/v1/envelopes/${made.envelope.id}/signed-pdf`,
+    });
+
+    // The install's own endpoint keeps the payload it always had.
+    const completedOrg = sent
+      .filter((request) => request.url.endsWith("/org"))
+      .map((request) => JSON.parse(request.body) as Payload)
+      .find((payload) => payload.type === "envelope.completed");
+
+    assert.equal(completedOrg?.data.envelope.id, made.envelope.id);
+    assert.ok(!("externalRef" in completedOrg!.data.envelope));
+    assert.equal(
+      completedOrg?.data.documents?.signedPdfUrl,
+      `https://sign.example.test/api/envelopes/${made.envelope.id}/download?type=signed`,
+    );
+  } finally {
+    await removeEndpoints(ids);
+  }
+});
+
+test("a firm's webhook URL goes through the same checks as any webhook", async () => {
+  const privateLookup = () => Promise.resolve(["10.0.0.7"]);
+  const refused = [
+    { url: "http://203.0.113.10/hook" },
+    { url: "https://127.0.0.1/hook" },
+    { url: "https://203.0.113.10:8443/hook" },
+    { url: "https://user:pass@203.0.113.10/hook" },
+    { resolve: privateLookup, url: "https://cms.example.test/hook" },
+  ];
+
+  for (const { resolve, url } of refused) {
+    await rejectsWith(
+      addApiClientWebhook(
+        { clientId: firmA.client.id, events: ["completed"], url },
+        database,
+        { resolve: resolve ?? noLookup },
+      ),
+      400,
+    );
+  }
+
+  await rejectsWith(
+    addApiClientWebhook(
+      {
+        clientId: firmA.client.id,
+        events: ["finished"],
+        url: "https://203.0.113.10/hook",
+      },
+      database,
+      { resolve: noLookup },
+    ),
+    400,
+  );
+  assert.equal(
+    (
+      await database.query(
+        `select 1 from webhook_endpoints where api_client_id = $1`,
+        [firmA.client.id],
+      )
+    ).rowCount,
+    0,
+  );
+
+  const made = await addApiClientWebhook(
+    {
+      clientId: firmA.client.id,
+      events: ["completed"],
+      url: "https://cms.example.test/hook",
+    },
+    database,
+    { resolve: noLookup },
+  );
+
+  // The install's Settings page lists, tests and removes only its own
+  // endpoints, so it cannot send to or drop a firm's.
+  assert.ok(
+    !(await listWebhookEndpoints(database)).some(
+      (endpoint) => endpoint.id === made.id,
+    ),
+  );
+  assert.equal(await webhookEndpointExists(made.id, database), false);
+  assert.equal(await deleteWebhookEndpoint(made.id, database), null);
+  assert.equal(await removeApiClientWebhook(made.id, database), true);
+});
+
+test("staff place fields in the editor behind their own sign-in, and the send is tracked once", async (t) => {
+  const sent = captureWebhooks(t);
+  const hookA = await addApiClientWebhook(
+    {
+      clientId: firmA.client.id,
+      events: ["sent"],
+      url: "https://203.0.113.10/a",
+    },
+    database,
+    { resolve: noLookup },
+  );
+
+  try {
+    const x = tag();
+    const request = await createRequest(x, { fields: [], send: false });
+    const draft = await createApiEnvelope(firmA.client, request, { database });
+    const id = draft.envelope.id;
+
+    assert.equal(draft.envelope.status, "draft");
+    assert.match(draft.envelope.url ?? "", new RegExp(`/envelopes/${id}$`));
+
+    // Another firm's staff cannot open or change it.
+    const outsider = firmB.client.userId;
+
+    assert.equal(
+      await getPrepareEnvelopeDataForUser(outsider, id, { database }),
+      null,
+    );
+    assert.equal(
+      await getEnvelopeDetailDataForUser(outsider, id, database),
+      null,
+    );
+
+    const signerIds = (
+      await database.query<{ id: string }>(
+        `select id from signers where envelope_id = $1 order by sign_order`,
+        [id],
+      )
+    ).rows.map((row) => row.id);
+    const placed = {
+      fields: signerIds.map((signerId, index) => ({
+        height: 0.05,
+        page: 1,
+        signerId,
+        type: "signature",
+        width: 0.3,
+        x: 0.1,
+        y: 0.2 + index * 0.2,
+      })),
+    };
+    const sendInput = {
+      senderEmail: "staff@firm.example.test",
+      senderName: "Firm staff",
+    };
+
+    await rejectsWith(
+      replaceDraftEnvelopeFields(outsider, id, placed, database),
+      404,
+    );
+    await rejectsWith(
+      sendDraftEnvelope(outsider, id, sendInput, { database }),
+      404,
+    );
+    assert.equal(
+      (await getApiEnvelopeStatus(firmA.client, id, database)).status,
+      "draft",
+    );
+
+    // The firm's own staff place the fields and send from the editor.
+    const staff = firmA.client.userId;
+
+    assert.ok(await getPrepareEnvelopeDataForUser(staff, id, { database }));
+    await replaceDraftEnvelopeFields(staff, id, placed, database);
+    await sendDraftEnvelope(staff, id, sendInput, { database });
+
+    const status = await getApiEnvelopeStatus(firmA.client, id, database);
+
+    assert.equal(status.status, "sent");
+    assert.ok(status.sentAt);
+    assert.equal((await outboxFor(signers(x)[0]!.email)).length, 1);
+
+    await settled([hookA.id]);
+    const heard = sent
+      .filter((request) => request.url.endsWith("/a"))
+      .map((request) => JSON.parse(request.body) as Payload);
+
+    assert.deepEqual(
+      heard.map((payload) => [payload.type, payload.data.envelope.externalRef]),
+      [["envelope.sent", `matter-${x}`]],
+    );
+
+    // The firm's system asking again, with or without fields, sends nothing.
+    for (const repeat of [
+      request,
+      { ...request, fields: twoSignatureFields, send: true },
+    ]) {
+      const again = await createApiEnvelope(firmA.client, repeat, { database });
+
+      assert.equal(again.created, false);
+      assert.equal(again.envelope.id, id);
+      assert.equal(again.envelope.status, "sent");
+    }
+
+    await rejectsWith(
+      sendApiEnvelope(
+        firmA.client,
+        id,
+        { permittedUseConfirmed: true },
+        database,
+      ),
+      409,
+    );
+    assert.equal((await outboxFor(signers(x)[0]!.email)).length, 1);
+    await settled([hookA.id]);
+    assert.equal((await deliveries(hookA.id)).length, 1);
+  } finally {
+    await removeEndpoints([hookA.id]);
+  }
+});
+
+test("a request that outlived its lease does not end the lease of the one that took over", async () => {
+  const x = tag();
+  const draft = await createApiEnvelope(
+    firmA.client,
+    await createRequest(x, { send: false }),
+    { database },
+  );
+  const id = draft.envelope.id;
+  const stale = Math.floor(Date.now() / 1000) - 1;
+
+  // The first request's lease ran out while it was still working.
+  await database.query(
+    `update envelopes set api_lease_until = $2 where id = $1`,
+    [id, stale],
+  );
+
+  const takeover = await takeLease(id, database);
+
+  assert.ok(takeover);
+  assert.equal(await takeLease(id, database), null);
+
+  await releaseLease(id, stale, database);
+
+  const row = await database.query<{ lease: string }>(
+    `select api_lease_until as lease from envelopes where id = $1`,
+    [id],
+  );
+
+  assert.equal(Number(row.rows[0]!.lease), takeover);
+  await rejectsWith(
+    sendApiEnvelope(
+      firmA.client,
+      id,
+      { permittedUseConfirmed: true },
+      database,
+    ),
+    409,
+  );
+  assert.equal((await outboxFor(signers(x)[0]!.email)).length, 0);
+
+  await releaseLease(id, takeover, database);
+  assert.equal(
+    (
+      await sendApiEnvelope(
+        firmA.client,
+        id,
+        { permittedUseConfirmed: true },
+        database,
+      )
+    ).status,
+    "sent",
+  );
+});
+
+test("the firm's reference finds the same envelope as a draft, once sent and once voided", async () => {
+  const x = tag();
+  const ref = `matter-${x}`;
+  const draft = await createApiEnvelope(
+    firmA.client,
+    await createRequest(x, { send: false }),
+    { database },
+  );
+  const lookup = () =>
+    findApiEnvelopeByExternalRef(firmA.client, ref, database);
+
+  assert.deepEqual(
+    [(await lookup()).id, (await lookup()).status],
+    [draft.envelope.id, "draft"],
+  );
+
+  await sendApiEnvelope(
+    firmA.client,
+    draft.envelope.id,
+    { permittedUseConfirmed: true },
+    database,
+  );
+  assert.deepEqual(
+    [(await lookup()).id, (await lookup()).status],
+    [draft.envelope.id, "sent"],
+  );
+
+  await voidApiEnvelope(
+    firmA.client,
+    draft.envelope.id,
+    "Synthetic matter closed",
+    database,
+  );
+  assert.deepEqual(
+    [(await lookup()).id, (await lookup()).status],
+    [draft.envelope.id, "voided"],
+  );
+  await rejectsWith(
+    findApiEnvelopeByExternalRef(firmB.client, ref, database),
+    404,
+  );
 });

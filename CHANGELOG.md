@@ -16,6 +16,14 @@ release says when it does.
   belong to one firm, which sees only its own envelopes, and a repeated
   request makes no second envelope. See docs/private-api.md. This release
   changes the database: run the migrations.
+- A firm can have webhooks of its own, added with `npm run api-clients --
+--add-webhook`. They hear only about that firm's envelopes, including a
+  send by its staff from the editor, and carry its `externalRef` and links
+  to the API's file calls. The install's own webhooks are unchanged and
+  Settings does not list a firm's. This release changes the database: run
+  the migrations.
+- A request that outlived its lease no longer ends the lease of the
+  request that took over from it.
 
 ## [0.4.0] - 2026-11-17
 
