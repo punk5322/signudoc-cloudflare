@@ -3,7 +3,6 @@ import test from "node:test";
 
 import { suggestFieldLabels } from "./field-label-suggestions.ts";
 
-// CFO-20 piece 14: type-ahead for the labels of medical and legal forms.
 test("typing Pat suggests Patient name first", () => {
   assert.equal(suggestFieldLabels("Pat")[0], "Patient name");
   assert.equal(suggestFieldLabels("pat")[0], "Patient name");

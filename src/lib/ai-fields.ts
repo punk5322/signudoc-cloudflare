@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { aiFieldPresets, type AiFieldPreset } from "./ai-field-presets.ts";
 import type { FieldPlacement } from "./schemas/field.ts";
 import { clampNormalizedFieldRect } from "./utils/pdf-coords.ts";
 
@@ -29,9 +30,6 @@ type AiFieldType = (typeof aiFieldTypes)[number];
 
 // Presets tune where the model looks for entries in the kinds of forms a
 // law firm sends. "general" keeps the original prompt unchanged.
-export const aiFieldPresets = ["general", "legal", "medical"] as const;
-
-export type AiFieldPreset = (typeof aiFieldPresets)[number];
 
 const presetBodySchema = z.object({
   preset: z.enum(aiFieldPresets).default("general"),

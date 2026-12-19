@@ -273,7 +273,6 @@ async function promptSentFor(preset?: "general" | "legal" | "medical") {
   return prompt;
 }
 
-// CFO-20 piece 14: medical form presets for the CaliLawyer firm.
 test("the medical preset asks for patient, date of birth and claim blanks", async () => {
   const prompt = await promptSentFor("medical");
 

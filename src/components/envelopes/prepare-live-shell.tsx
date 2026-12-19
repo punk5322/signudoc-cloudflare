@@ -25,7 +25,7 @@ import {
   type SetStateAction,
 } from "react";
 
-import { aiFieldPresets, type AiFieldPreset } from "@/lib/ai-fields";
+import { aiFieldPresets, type AiFieldPreset } from "@/lib/ai-field-presets";
 import { type PrepareEnvelopeData } from "@/lib/envelopes";
 import {
   describeChoiceFieldProblem,
