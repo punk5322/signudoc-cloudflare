@@ -90,6 +90,6 @@ Both drivers also work away from Cloudflare. `STORAGE_DRIVER=s3` takes any S3-co
 
 SignuDoc's own update workflow, `.github/workflows/update-signudoc.yml`, works here as it does on any copy: every Monday it merges the latest release into a branch and opens a pull request. Merging it runs CI, and a pass deploys it. Where the pull request says "Vercel builds a preview", there is no preview here: CI is the check.
 
-The firm's install at `sign.calilawyer.com` (see [its guide](../docs/calilawyer.md)) is not deployed by that workflow: redeploy it with `npx wrangler deploy --env calilawyer` after each update.
+The firm's install at `sign.calilawyer.com` (see [its guide](../docs/calilawyer.md)) is not deployed by that workflow: redeploy it with `npx wrangler deploy -c wrangler.calilawyer.jsonc` after each update.
 
 An update stops and asks for help only when a release changes the same lines this copy changed, which are the few in the eight files above.

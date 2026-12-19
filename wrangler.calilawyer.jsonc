@@ -1,0 +1,45 @@
+// The law firm's install of SignuDoc at sign.calilawyer.com. See
+// docs/calilawyer.md. Deploy with
+// `npx wrangler deploy -c wrangler.calilawyer.jsonc`.
+//
+// It is a separate Worker with its own container, bucket and database, so
+// the firm's documents never share storage with the install in
+// wrangler.jsonc. It lives in its own file, not an environment of that one:
+// Cloudflare's builds and the Deploy to Cloudflare button read wrangler.jsonc,
+// and Wrangler warns about every command that leaves out --env once that
+// file defines environments.
+{
+  "name": "signudoc-calilawyer",
+  "main": "cloudflare/worker.mjs",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "sign.calilawyer.com", "custom_domain": true }],
+  "vars": { "APP_URL": "https://sign.calilawyer.com" },
+  "containers": [
+    {
+      "name": "signudoc-calilawyer-app",
+      "class_name": "SignuDocApp",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "app": {
+          "dockerfile": "./cloudflare/Dockerfile",
+          "build_context": ".",
+        },
+      },
+    },
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "APP", "class_name": "SignuDocApp" }],
+  },
+  "exports": {
+    "SignuDocApp": { "type": "durable-object", "storage": "sqlite" },
+  },
+  "r2_buckets": [
+    { "binding": "DOCUMENTS", "bucket_name": "signudoc-calilawyer-documents" },
+  ],
+  "send_email": [{ "name": "EMAIL" }],
+  "triggers": { "crons": ["0 9 * * *"] },
+}
